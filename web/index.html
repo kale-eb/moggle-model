@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FACE//SCORE</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/ort.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --bg: #0a0a0b;
+    --surface: #131315;
+    --border: #1e1e22;
+    --text: #e8e6e1;
+    --text-dim: #6b6966;
+    --accent: #d4a853;
+    --accent-glow: rgba(212, 168, 83, 0.15);
+    --score-low: #8b4049;
+    --score-mid: #c4915e;
+    --score-high: #d4a853;
+    --score-max: #e8d5a3;
+  }
+
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'DM Mono', monospace;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(ellipse 80% 60% at 50% 40%, rgba(212, 168, 83, 0.03), transparent),
+      var(--bg);
+  }
+
+  .container {
+    position: relative;
+    width: min(90vw, 640px);
+    aspect-ratio: 4/3;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    box-shadow:
+      0 0 0 1px rgba(255,255,255,0.02),
+      0 24px 80px rgba(0,0,0,0.6),
+      0 0 120px var(--accent-glow);
+    opacity: 0;
+    transform: translateY(12px);
+    animation: fadeIn 0.8s ease forwards 0.3s;
+  }
+
+  @keyframes fadeIn {
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .header {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    z-index: 10;
+    padding: 16px 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: linear-gradient(to bottom, rgba(10,10,11,0.7), transparent);
+    pointer-events: none;
+  }
+
+  .logo {
+    font-family: 'DM Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    font-weight: 400;
+  }
+
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    letter-spacing: 1px;
+    color: var(--text);
+  }
+
+  .status-dot {
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: var(--text-dim);
+    transition: background 0.3s;
+  }
+
+  .status-dot.live { background: #5cb85c; box-shadow: 0 0 6px rgba(92,184,92,0.4); }
+
+  video {
+    width: 100%; height: 100%;
+    object-fit: cover;
+    display: block;
+    transform: scaleX(-1);
+  }
+
+  canvas#overlay {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 5;
+    transform: scaleX(-1);
+  }
+
+  .score-panel {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    z-index: 10;
+    padding: 20px 24px 22px;
+    background: linear-gradient(to top, rgba(10,10,11,0.85) 60%, transparent);
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    opacity: 0;
+    transition: opacity 0.4s ease;
+  }
+
+  .score-panel.visible { opacity: 1; }
+
+  .score-main {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+  }
+
+  .score-value {
+    font-family: 'Instrument Serif', serif;
+    font-size: 52px;
+    line-height: 1;
+    color: var(--text);
+    transition: color 0.5s ease;
+    font-style: italic;
+  }
+
+  .score-max {
+    font-size: 14px;
+    color: var(--text-dim);
+    font-weight: 300;
+    margin-left: 2px;
+    align-self: flex-end;
+    margin-bottom: 8px;
+  }
+
+  .score-bar-wrap {
+    flex: 1;
+    max-width: 200px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .score-label {
+    font-size: 9px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    font-weight: 400;
+  }
+
+  .score-bar {
+    height: 3px;
+    background: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .score-bar-fill {
+    height: 100%;
+    border-radius: 2px;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1), background 0.5s;
+    position: relative;
+  }
+
+  .score-bar-fill::after {
+    content: '';
+    position: absolute;
+    right: 0; top: -2px; bottom: -2px;
+    width: 8px;
+    background: inherit;
+    border-radius: 4px;
+    filter: blur(3px);
+    opacity: 0.6;
+  }
+
+  .init-screen {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    background: var(--surface);
+    transition: opacity 0.5s, visibility 0.5s;
+  }
+
+  .init-screen.hidden {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .init-title {
+    font-family: 'Instrument Serif', serif;
+    font-size: 28px;
+    font-style: italic;
+    color: var(--text);
+  }
+
+  .init-sub {
+    font-size: 11px;
+    color: var(--text-dim);
+    letter-spacing: 1px;
+  }
+
+  .init-spinner {
+    width: 20px; height: 20px;
+    border: 1.5px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .no-face {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 8;
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: var(--text-dim);
+    opacity: 0;
+    transition: opacity 0.3s;
+    text-transform: uppercase;
+  }
+
+  .no-face.visible { opacity: 1; }
+
+  .corner-marks {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+    opacity: 0.15;
+  }
+
+  .corner-marks::before, .corner-marks::after {
+    content: '';
+    position: absolute;
+    width: 40px; height: 40px;
+    border-color: var(--text);
+    border-style: solid;
+  }
+
+  .corner-marks::before {
+    top: 16px; left: 16px;
+    border-width: 1px 0 0 1px;
+  }
+
+  .corner-marks::after {
+    bottom: 60px; right: 16px;
+    border-width: 0 1px 1px 0;
+  }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <div class="header">
+    <span class="logo">face//score</span>
+    <div class="status">
+      <div class="status-dot" id="statusDot"></div>
+      <span id="statusText">loading</span>
+    </div>
+  </div>
+
+  <div class="init-screen" id="initScreen">
+    <div class="init-spinner"></div>
+    <div class="init-title">Initializing</div>
+    <div class="init-sub">loading model & camera</div>
+  </div>
+
+  <video id="video" autoplay playsinline></video>
+  <canvas id="overlay"></canvas>
+  <canvas id="debugPreview" style="position:absolute;top:10px;right:10px;z-index:15;width:150px;height:150px;border:1px solid rgba(212,168,83,0.5);border-radius:4px;"></canvas>
+  <div class="corner-marks"></div>
+
+  <div class="no-face" id="noFace">no face detected</div>
+
+  <div class="score-panel" id="scorePanel">
+    <div class="score-main">
+      <div class="score-value" id="scoreValue">--</div>
+      <div class="score-max">/ 10</div>
+    </div>
+    <div class="score-bar-wrap">
+      <div class="score-label">confidence</div>
+      <div class="score-bar">
+        <div class="score-bar-fill" id="scoreFill"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(async function() {
+  const video = document.getElementById('video');
+  const overlay = document.getElementById('overlay');
+  const ctx = overlay.getContext('2d');
+  const scoreValue = document.getElementById('scoreValue');
+  const scoreFill = document.getElementById('scoreFill');
+  const scorePanel = document.getElementById('scorePanel');
+  const noFace = document.getElementById('noFace');
+  const initScreen = document.getElementById('initScreen');
+  const statusDot = document.getElementById('statusDot');
+  const statusText = document.getElementById('statusText');
+
+  const MEAN = [0.485, 0.456, 0.406];
+  const STD  = [0.229, 0.224, 0.225];
+
+  let session = null;
+  let faceDetector = null;
+  let lastDetection = null;
+  let scoring = false;
+
+  // Load ONNX model
+  statusText.textContent = 'model';
+  try {
+    session = await ort.InferenceSession.create('./beauty_model.onnx', {
+      executionProviders: ['webgl', 'wasm']
+    });
+    console.log('ONNX model loaded');
+  } catch(e) {
+    console.error('Model load error:', e);
+    statusText.textContent = 'error';
+    return;
+  }
+
+  // Load MediaPipe face detection
+  statusText.textContent = 'detector';
+  faceDetector = new FaceDetection({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`
+  });
+
+  faceDetector.setOptions({
+    model: 'short',
+    minDetectionConfidence: 0.5
+  });
+
+  faceDetector.onResults(onFaceResults);
+
+  // Camera
+  statusText.textContent = 'camera';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    video.srcObject = stream;
+    await video.play();
+  } catch(e) {
+    console.error('Camera error:', e);
+    statusText.textContent = 'no camera';
+    return;
+  }
+
+  // Match overlay to video
+  function resizeOverlay() {
+    overlay.width = video.videoWidth;
+    overlay.height = video.videoHeight;
+  }
+  video.addEventListener('loadedmetadata', resizeOverlay);
+  resizeOverlay();
+
+  // Ready
+  initScreen.classList.add('hidden');
+  statusDot.classList.add('live');
+  statusText.textContent = 'live';
+
+  // Face detection results
+  function onFaceResults(results) {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+    if (results.detections && results.detections.length > 0) {
+      lastDetection = results.detections[0];
+      noFace.classList.remove('visible');
+      scorePanel.classList.add('visible');
+      drawFaceBox(lastDetection);
+    } else {
+      lastDetection = null;
+      noFace.classList.add('visible');
+      scorePanel.classList.remove('visible');
+    }
+  }
+
+  function drawFaceBox(det) {
+    const bb = det.boundingBox;
+    const w = overlay.width, h = overlay.height;
+    const x = bb.xCenter * w - (bb.width * w) / 2;
+    const y = bb.yCenter * h - (bb.height * h) / 2;
+    const bw = bb.width * w;
+    const bh = bb.height * h;
+
+    const cornerLen = 14;
+    ctx.strokeStyle = 'rgba(212, 168, 83, 0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+
+    // Top-left
+    ctx.beginPath();
+    ctx.moveTo(x, y + cornerLen); ctx.lineTo(x, y); ctx.lineTo(x + cornerLen, y);
+    ctx.stroke();
+    // Top-right
+    ctx.beginPath();
+    ctx.moveTo(x + bw - cornerLen, y); ctx.lineTo(x + bw, y); ctx.lineTo(x + bw, y + cornerLen);
+    ctx.stroke();
+    // Bottom-left
+    ctx.beginPath();
+    ctx.moveTo(x, y + bh - cornerLen); ctx.lineTo(x, y + bh); ctx.lineTo(x + cornerLen, y + bh);
+    ctx.stroke();
+    // Bottom-right
+    ctx.beginPath();
+    ctx.moveTo(x + bw - cornerLen, y + bh); ctx.lineTo(x + bw, y + bh); ctx.lineTo(x + bw, y + bh - cornerLen);
+    ctx.stroke();
+  }
+
+  // Score face with ONNX
+  async function scoreFace() {
+    if (!lastDetection || !session || scoring) return;
+    scoring = true;
+
+    try {
+      const bb = lastDetection.boundingBox;
+      const vw = video.videoWidth, vh = video.videoHeight;
+
+      let x = (bb.xCenter - bb.width / 2) * vw;
+      let y = (bb.yCenter - bb.height / 2) * vh;
+      let w = bb.width * vw;
+      let h = bb.height * vh;
+
+      // Tighter crop — then force square
+      const padSide = 0.15;
+      const padTop = 0.4;
+      const padBot = 0.1;
+      x = Math.max(0, x - w * padSide);
+      y = Math.max(0, y - h * padTop);
+      w = Math.min(vw - x, w * (1 + 2 * padSide));
+      h = Math.min(vh - y, h * (1 + padTop + padBot));
+
+      // Make square — expand the shorter side
+      const size = Math.max(w, h);
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      x = Math.max(0, cx - size / 2);
+      y = Math.max(0, cy - size / 2);
+      w = Math.min(vw - x, size);
+      h = Math.min(vh - y, size);
+
+      // Draw face to offscreen canvas
+      const offscreen = document.createElement('canvas');
+      offscreen.width = 224; offscreen.height = 224;
+      const offCtx = offscreen.getContext('2d');
+      offCtx.drawImage(video, x, y, w, h, 0, 0, 224, 224);
+
+      // Apply radial vignette — suppress background at edges
+      const grad = offCtx.createRadialGradient(112, 100, 60, 112, 112, 140);
+      grad.addColorStop(0, 'rgba(128,128,128,0)');   // transparent center
+      grad.addColorStop(0.7, 'rgba(128,128,128,0)'); // still clear
+      grad.addColorStop(1, 'rgba(128,128,128,0.7)'); // gray out edges
+      offCtx.fillStyle = grad;
+      offCtx.fillRect(0, 0, 224, 224);
+
+      // Draw what the model sees into debug preview
+      const dbg = document.getElementById('debugPreview');
+      dbg.width = 224; dbg.height = 224;
+      dbg.getContext('2d').drawImage(offscreen, 0, 0);
+
+      const imageData = offCtx.getImageData(0, 0, 224, 224);
+      const pixels = imageData.data;
+
+      // Preprocess: CHW format, ImageNet normalization
+      const float32 = new Float32Array(3 * 224 * 224);
+      for (let i = 0; i < 224 * 224; i++) {
+        float32[i]                = (pixels[i * 4]     / 255 - MEAN[0]) / STD[0]; // R
+        float32[224 * 224 + i]    = (pixels[i * 4 + 1] / 255 - MEAN[1]) / STD[1]; // G
+        float32[2 * 224 * 224 + i] = (pixels[i * 4 + 2] / 255 - MEAN[2]) / STD[2]; // B
+      }
+
+      // Convert to float16 for quantized model
+      const float16 = new Uint16Array(float32.length);
+      for (let i = 0; i < float32.length; i++) {
+        // Float32 to Float16 conversion
+        const f = float32[i];
+        const buf = new ArrayBuffer(4);
+        new Float32Array(buf)[0] = f;
+        const bits = new Uint32Array(buf)[0];
+        const sign = (bits >> 16) & 0x8000;
+        const exp = ((bits >> 23) & 0xff) - 127 + 15;
+        const frac = (bits >> 13) & 0x3ff;
+        if (exp <= 0) float16[i] = sign;
+        else if (exp >= 31) float16[i] = sign | 0x7c00;
+        else float16[i] = sign | (exp << 10) | frac;
+      }
+      const tensor = new ort.Tensor('float16', float16, [1, 3, 224, 224]);
+      const t_inf = performance.now();
+      const results = await session.run({ input: tensor });
+      const inferMs = (performance.now() - t_inf).toFixed(0);
+      let raw = results.score.data[0];
+
+      // Show timing + raw score on debug preview
+      const dbgCtx = dbg.getContext('2d');
+      dbgCtx.fillStyle = 'rgba(0,0,0,0.7)';
+      dbgCtx.fillRect(0, 200, 224, 24);
+      dbgCtx.fillStyle = '#d4a853';
+      dbgCtx.font = '14px monospace';
+      dbgCtx.fillText(inferMs + 'ms | raw ' + raw.toFixed(2), 6, 216);
+      // v7b: range [2.0, 9.0] → [0, 10] linear
+      let score = (raw - 2.0) / (9.0 - 2.0) * 10.0;
+      score = Math.max(0.0, Math.min(10.0, score));
+
+      // Collect scores for averaging
+      scoreBuffer.push(score);
+
+    } catch(e) {
+      console.error('Score error:', e);
+    }
+    scoring = false;
+  }
+
+  // Buffer for 10 FPS scoring, flush every second
+  let scoreBuffer = [];
+
+  function flushScores() {
+    if (scoreBuffer.length === 0) return;
+
+    // Sort descending, take top 25%
+    const sorted = [...scoreBuffer].sort((a, b) => b - a);
+    const topCount = Math.max(1, Math.ceil(sorted.length * 0.25));
+    const topScores = sorted.slice(0, topCount);
+    const avg = topScores.reduce((a, b) => a + b, 0) / topScores.length;
+
+    if (Math.abs(avg - targetScore) > 0.05) {
+      targetScore = avg;
+      moveStartTime = performance.now();
+    }
+
+    scoreBuffer = [];
+  }
+
+  // Smooth score animation — capped drift toward target
+  let displayScore = 5.0;
+  let targetScore = 5.0;
+  let lastFrameTime = performance.now();
+  let moveStartTime = 0; // when we started moving toward current target
+
+  function getColor(s) {
+    if (s < 4) return 'var(--score-low)';
+    if (s < 6) return 'var(--score-mid)';
+    if (s < 8) return 'var(--score-high)';
+    return 'var(--score-max)';
+  }
+
+  function animateScore() {
+    const now = performance.now();
+    const dt = (now - lastFrameTime) / 1000; // seconds since last frame
+    lastFrameTime = now;
+
+    const diff = targetScore - displayScore;
+    const absDiff = Math.abs(diff);
+
+    if (absDiff > 0.01) {
+      // Ease-in ramp + speed scales with gap size
+      const elapsed = (now - moveStartTime) / 1000;
+      const ramp = Math.min(elapsed / 0.6, 1.0); // ramp over 0.6s
+      const baseSpeed = 0.2 + ramp * 0.6; // 0.2 → 0.8/sec base
+      const gapBoost = Math.min(absDiff / 3, 1.0); // 0→1 as gap grows to 3+
+      const speed = baseSpeed + gapBoost * 1.2; // up to 2.0/sec for big jumps
+      const maxStep = speed * dt;
+
+      if (absDiff > maxStep) {
+        displayScore += Math.sign(diff) * maxStep;
+      } else {
+        displayScore = targetScore;
+      }
+    }
+
+    // Update UI
+    scoreValue.textContent = displayScore.toFixed(1);
+    const pct = (displayScore / 10) * 100;
+    scoreFill.style.width = pct + '%';
+
+    const color = getColor(displayScore);
+    scoreValue.style.color = color;
+    scoreFill.style.background = color;
+
+    requestAnimationFrame(animateScore);
+  }
+
+  // Main loop
+  async function tick() {
+    if (video.readyState >= 2) {
+      await faceDetector.send({ image: video });
+    }
+    requestAnimationFrame(tick);
+  }
+
+  tick();
+  animateScore();
+  setInterval(scoreFace, 100);   // 10 FPS inference
+  setInterval(flushScores, 1000); // average + update display every 1s
+})();
+</script>
+</body>
+</html>

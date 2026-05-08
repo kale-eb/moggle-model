@@ -1,0 +1,10 @@
+venv/
+dataset/
+*.pth
+models/
+__pycache__/
+*.pyc
+face_landmarker.task
+blaze_face_short_range.tflite
+fairface_scores.csv
+web/beauty_model.onnx
